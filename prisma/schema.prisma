@@ -1,0 +1,196 @@
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String         @id @default(cuid())
+  email        String         @unique
+  passwordHash String
+  name         String
+  role         String         @default("PATIENT") // PATIENT, DOCTOR, ADMIN
+  phone        String?
+  avatar       String?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  doctorProfile DoctorProfile?
+  patientAppointments Appointment[] @relation("PatientAppointments")
+  holds         SlotHold[]
+  reminders     MedicationReminder[]
+}
+
+model DoctorProfile {
+  id                  String         @id @default(cuid())
+  userId              String         @unique
+  user                User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  specialisation      String
+  bio                 String?
+  experienceYears     Int            @default(5)
+  consultationFee     Float          @default(50.0)
+  slotDurationMinutes Int            @default(30)
+  workingHoursStart   String         @default("09:00") // HH:mm
+  workingHoursEnd     String         @default("17:00") // HH:mm
+  workingDays         String         @default("[1,2,3,4,5]") // JSON array of 0=Sun, 1=Mon, ..., 6=Sat
+  breakStart          String?        @default("13:00")
+  breakEnd            String?        @default("14:00")
+  clinicAddress       String?        @default("Suite 402, Metro Health Tower")
+  isAvailable         Boolean        @default(true)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  appointments        Appointment[]  @relation("DoctorAppointments")
+  leaves              DoctorLeave[]
+  slotHolds           SlotHold[]
+}
+
+model DoctorLeave {
+  id                       String      @id @default(cuid())
+  doctorId                 String
+  doctor                   DoctorProfile @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  startDate                String      // YYYY-MM-DD
+  endDate                  String      // YYYY-MM-DD
+  reason                   String
+  status                   String      @default("APPROVED") // APPROVED, CANCELLED
+  affectedBookingsCount    Int         @default(0)
+  conflictDetails          String?     // JSON of affected appointment IDs
+  createdAt                DateTime    @default(now())
+  updatedAt                DateTime    @updatedAt
+
+  @@index([doctorId, startDate, endDate])
+}
+
+model SlotHold {
+  id            String         @id @default(cuid())
+  doctorId      String
+  doctor        DoctorProfile  @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  patientId     String
+  patient       User           @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  slotDate      String         // YYYY-MM-DD
+  startTime     String         // HH:mm
+  endTime       String         // HH:mm
+  holdExpiresAt DateTime
+  status        String         @default("ACTIVE") // ACTIVE, EXPIRED, RELEASED, CONVERTED
+  createdAt     DateTime       @default(now())
+
+  @@index([doctorId, slotDate, startTime, status])
+}
+
+model Appointment {
+  id                   String             @id @default(cuid())
+  referenceCode        String             @unique // e.g. APT-202608-4821
+  doctorId             String
+  doctor               DoctorProfile      @relation("DoctorAppointments", fields: [doctorId], references: [id], onDelete: Cascade)
+  patientId            String
+  patient              User               @relation("PatientAppointments", fields: [patientId], references: [id], onDelete: Cascade)
+  date                 String             // YYYY-MM-DD
+  startTime            String             // HH:mm
+  endTime              String             // HH:mm
+  status               String             @default("CONFIRMED") // CONFIRMED, IN_PROGRESS, COMPLETED, CANCELLED, RESCHEDULE_REQUIRED
+  cancellationReason   String?
+  googleCalendarEventId String?
+  calendarHtmlLink     String?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  preVisitSummary      PreVisitSummary?
+  postVisitSummary     PostVisitSummary?
+  medicationReminders  MedicationReminder[]
+  notificationLogs     NotificationLog[]
+
+  @@index([doctorId, date, status])
+  @@index([patientId, date])
+}
+
+model PreVisitSummary {
+  id                 String       @id @default(cuid())
+  appointmentId      String       @unique
+  appointment        Appointment  @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  symptomsRaw        String
+  duration           String?      // e.g. "3 days"
+  severity           String?      // e.g. "Moderate (6/10)"
+  medicalHistory     String?
+  urgencyLevel       String       @default("MEDIUM") // LOW, MEDIUM, HIGH
+  chiefComplaint     String
+  suggestedQuestions String       // JSON array of strings
+  triageSummary      String?
+  isFallback         Boolean      @default(false)
+  rawLLMResponse     String?
+  createdAt          DateTime     @default(now())
+}
+
+model PostVisitSummary {
+  id                    String       @id @default(cuid())
+  appointmentId         String       @unique
+  appointment           Appointment  @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  clinicalNotesRaw      String
+  diagnosis             String
+  patientFriendlySummary String
+  followUpSteps         String
+  medicationScheduleRaw String?      // Structured JSON array of prescriptions
+  isFallback            Boolean      @default(false)
+  rawLLMResponse        String?
+  createdAt             DateTime     @default(now())
+}
+
+model MedicationReminder {
+  id              String                  @id @default(cuid())
+  appointmentId   String
+  appointment     Appointment             @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  patientId       String
+  patient         User                    @relation(fields: [patientId], references: [id], onDelete: Cascade)
+  medicationName  String
+  dosage          String                  // e.g. "500mg"
+  frequency       String                  // e.g. "Twice daily after food"
+  durationDays    Int                     @default(7)
+  instructions    String?
+  startDate       String                  // YYYY-MM-DD
+  endDate         String                  // YYYY-MM-DD
+  reminderTimes   String                  @default("[\"08:00\",\"20:00\"]") // JSON array of HH:mm
+  status          String                  @default("ACTIVE") // ACTIVE, PAUSED, COMPLETED
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  logs            MedicationReminderLog[]
+
+  @@index([patientId, status])
+}
+
+model MedicationReminderLog {
+  id           String              @id @default(cuid())
+  reminderId   String
+  reminder     MedicationReminder  @relation(fields: [reminderId], references: [id], onDelete: Cascade)
+  scheduledFor DateTime
+  sentAt       DateTime?
+  status       String              @default("PENDING") // PENDING, SENT, TAKEN, SKIPPED, FAILED
+  takenAt      DateTime?
+  notes        String?
+  retryCount   Int                 @default(0)
+  createdAt    DateTime            @default(now())
+
+  @@index([scheduledFor, status])
+}
+
+model NotificationLog {
+  id               String       @id @default(cuid())
+  appointmentId    String?
+  appointment      Appointment? @relation(fields: [appointmentId], references: [id], onDelete: SetNull)
+  recipientEmail   String
+  recipientName    String?
+  recipientRole    String       @default("PATIENT")
+  notificationType String       // BOOKING_CONFIRMATION, LEAVE_CANCELLATION_NOTICE, etc.
+  subject          String
+  bodyHtml         String
+  status           String       @default("SENT") // QUEUED, SENT, FAILED
+  retryCount       Int          @default(0)
+  maxRetries       Int          @default(3)
+  lastAttemptAt    DateTime     @default(now())
+  errorDetails     String?
+  createdAt        DateTime     @default(now())
+
+  @@index([status, retryCount])
+}
